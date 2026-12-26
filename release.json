@@ -1,12 +1,12 @@
 {
-  "tag": "v0.1.3",
-  "name": "Orc Protocol v0.1.3 · Playtest",
-  "build": "887947975d87c31c",
+  "tag": "v0.2.0",
+  "name": "Orc Protocol v0.2.0 · Playtest",
+  "build": "c6a7ff7c44309c39",
   "assets": [
     {
       "name": "OrcProtocol-Windows-x64.zip",
-      "size": 73746835,
-      "sha256": "df66107394e88f3ebeabb55b4ae769cf824f1c8e1f24a93b37ede851724a5a58"
+      "size": 73776070,
+      "sha256": "8311babe73471a085d0f4e25604081b8353c7ed1afa3f108ac085218d593babd"
     },
     {
       "name": "OrcProtocol.exe",
