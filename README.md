@@ -4,8 +4,6 @@
 
 ## Скачать для Windows x64
 
-Сборка станет доступна после публикации первого релиза.
-
 [**Скачать лаунчер OrcProtocol.exe**](https://github.com/Beltren/orc-protocol-releases/releases/latest/download/OrcProtocol.exe) · [Скачать игру ZIP](https://github.com/Beltren/orc-protocol-releases/releases/latest/download/OrcProtocol-Windows-x64.zip) · [История версий](https://github.com/Beltren/orc-protocol-releases/releases)
 
 - **Через лаунчер.** Скачайте и запустите `OrcProtocol.exe`. Лаунчер загружает актуальную сборку из GitHub.
