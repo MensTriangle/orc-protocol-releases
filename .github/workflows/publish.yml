@@ -1,0 +1,192 @@
+name: Publish Windows playtest
+
+on:
+  push:
+    branches: [main]
+    paths: [release.json]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: windows-playtest-publication
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    if: ${{ github.repository == 'Beltren/orc-protocol-releases' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      checked: ${{ steps.check.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check release version and artifact manifest
+        id: check
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+
+          manifest = json.loads(Path("release.json").read_bytes())
+          if set(manifest) != {"tag", "name", "build", "assets"}:
+              raise SystemExit("Unexpected fields in release.json.")
+          tag = manifest["tag"]
+          if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
+              raise SystemExit("Use vMAJOR.MINOR.PATCH for a latest release.")
+          if manifest["name"] != f"Orc Protocol {tag} · Playtest":
+              raise SystemExit("Use the canonical Playtest title.")
+          if not re.fullmatch(r"[a-f0-9]{16}", manifest["build"]):
+              raise SystemExit("Missing verified Steam build identifier.")
+          assets = manifest["assets"]
+          names = {"OrcProtocol-Windows-x64.zip", "OrcProtocol.exe"}
+          if len(assets) != 2 or {item["name"] for item in assets} != names:
+              raise SystemExit("Manifest must describe the game ZIP and the launcher.")
+          for item in assets:
+              if set(item) != {"name", "size", "sha256"}:
+                  raise SystemExit("Unexpected asset fields.")
+              if type(item["size"]) is not int or not 0 < item["size"] < 2**31:
+                  raise SystemExit("Asset size is invalid.")
+              if not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
+                  raise SystemExit("Asset SHA-256 is invalid.")
+          print(f"Checked manifest for {tag}.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("manifest=" + json.dumps(manifest, separators=(",", ":")) + "\n")
+          PY
+
+  publish:
+    needs: manifest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - name: Verify draft assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MANIFEST: ${{ needs.manifest.outputs.checked }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tempfile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          commit = os.environ["GITHUB_SHA"]
+          manifest = json.loads(os.environ["RELEASE_MANIFEST"])
+          tag = manifest["tag"]
+          endpoint = f"repos/{repo}"
+
+          def gh(*args, body=None):
+              return subprocess.run(
+                  ["gh", *args],
+                  input=None if body is None else json.dumps(body),
+                  check=True, text=True, stdout=subprocess.PIPE,
+              ).stdout
+
+          def api(path, *args, body=None):
+              return json.loads(gh("api", path, *args, body=body))
+
+          def check_revision():
+              if api(f"{endpoint}/commits/main")["sha"] != commit:
+                  raise SystemExit("main advanced. Run the current manifest from main.")
+              refs = api(f"{endpoint}/git/matching-refs/tags/{tag}")
+              for ref in refs:
+                  if ref["ref"] != f"refs/tags/{tag}":
+                      continue
+                  obj = ref["object"]
+                  seen = set()
+                  while obj["type"] == "tag":
+                      if obj["sha"] in seen:
+                          raise SystemExit("Invalid annotated release tag.")
+                      seen.add(obj["sha"])
+                      obj = api(f"{endpoint}/git/tags/{obj['sha']}")["object"]
+                  if obj["type"] != "commit" or obj["sha"] != commit:
+                      raise SystemExit("Release tag already points to a different commit.")
+
+          def find_release():
+              pages = api(f"{endpoint}/releases?per_page=100", "--paginate", "--slurp")
+              matching = [item for page in pages for item in page if item["tag_name"] == tag]
+              if len(matching) != 1:
+                  raise SystemExit(f"Expected exactly one GitHub release or draft for {tag}.")
+              return matching[0]
+
+          def verify_assets(release_id, require_all):
+              pages = api(f"{endpoint}/releases/{release_id}/assets?per_page=100", "--paginate", "--slurp")
+              found = set()
+              for page in pages:
+                  for asset in page:
+                      name = asset["name"]
+                      if name not in expected or name in found:
+                          raise SystemExit(f"Unexpected or duplicate release asset: {name}")
+                      size, sha = expected[name]
+                      if asset["state"] != "uploaded" or asset["size"] != size or asset.get("digest") != f"sha256:{sha}":
+                          raise SystemExit(f"GitHub size or digest differs from the checked manifest: {name}")
+                      found.add(name)
+              required = expected.keys() if require_all else payload_names
+              if not set(required) <= found:
+                  raise SystemExit("Release assets are incomplete.")
+              return found
+
+          if api(endpoint)["visibility"] != "public":
+              raise SystemExit("The distribution repository must be public.")
+          payload_names = {asset["name"] for asset in manifest["assets"]}
+          expected = {asset["name"]: (asset["size"], asset["sha256"]) for asset in manifest["assets"]}
+          generated = {
+              asset["name"] + ".sha256": f"{asset['sha256']}  {asset['name']}\n".encode("ascii")
+              for asset in manifest["assets"]
+          }
+          generated["release.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+          for name, data in generated.items():
+              expected[name] = (len(data), hashlib.sha256(data).hexdigest())
+
+          release = find_release()
+          release_id = release["id"]
+          if not release["draft"]:
+              verify_assets(release_id, require_all=True)
+              print(f"Release already published: {release['html_url']}")
+              raise SystemExit(0)
+
+          check_revision()
+          found = verify_assets(release_id, require_all=False)
+          with tempfile.TemporaryDirectory(prefix="orc-release-") as temp:
+              missing = []
+              for name, data in generated.items():
+                  if name not in found:
+                      path = Path(temp) / name
+                      path.write_bytes(data)
+                      missing.append(str(path))
+              if missing:
+                  gh("release", "upload", tag, "--repo", repo, *missing)
+
+          check_revision()
+          current = find_release()
+          if current["id"] != release_id or not current["draft"]:
+              raise SystemExit("The verified draft changed during preparation.")
+          verify_assets(release_id, require_all=True)
+          published = api(
+              f"{endpoint}/releases/{release_id}", "--method", "PATCH", "--input", "-",
+              body={
+                  "draft": False, "prerelease": False, "make_latest": "true",
+                  "name": manifest["name"], "target_commitish": commit,
+              },
+          )
+          if published["id"] != release_id or published["draft"] or published["prerelease"] or published["tag_name"] != tag:
+              raise SystemExit("GitHub did not publish the verified draft.")
+          verify_assets(release_id, require_all=True)
+          latest = api(f"{endpoint}/releases/latest")
+          if latest["id"] != release_id:
+              raise SystemExit("Published release does not resolve through GitHub latest.")
+          print(f"Published: {published['html_url']}")
+          PY
