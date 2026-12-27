@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   manifest:
-    if: ${{ github.repository == 'Beltren/orc-protocol-releases' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'MensTriangle/orc-protocol-releases' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
